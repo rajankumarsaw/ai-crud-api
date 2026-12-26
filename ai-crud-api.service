@@ -1,0 +1,36 @@
+[Unit]
+Description=Local AI-Powered CRUD API (FastAPI + Ollama)
+Documentation=https://github.com/rajankumarsaw/ai-crud-api
+# Start after the network and after Ollama, when Ollama runs as its own unit.
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace YOUR_USERNAME with the Linux user that owns /opt/ai-crud-api.
+User=YOUR_USERNAME
+Group=YOUR_USERNAME
+WorkingDirectory=/opt/ai-crud-api
+
+Environment="PYTHONUNBUFFERED=1"
+# Note the four slashes: sqlite:/// + the absolute path /opt/...
+Environment="DATABASE_URL=sqlite:////opt/ai-crud-api/data/app.db"
+Environment="OLLAMA_BASE_URL=http://127.0.0.1:11434"
+Environment="OLLAMA_MODEL=llama3.2"
+Environment="OLLAMA_TIMEOUT_SECONDS=120"
+
+ExecStart=/opt/ai-crud-api/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+# Keep the API alive: restart on crash, and restart after a clean exit too.
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=20
+
+# Logs go to the systemd journal: read them with `journalctl -u ai-crud-api -f`.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai-crud-api
+
+[Install]
+WantedBy=multi-user.target
