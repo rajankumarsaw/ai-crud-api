@@ -98,6 +98,17 @@ jobs:
           BASE = "http://127.0.0.1:8000"
           OUT = Path("screenshots")
           ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+          KEEP = set("\u25cf\u00b7\u2014\u2013\u2026\u2019\u2018\u201c\u201d")
+
+
+          def fmt(text):
+              """Strip terminal escapes and unprintable characters."""
+              return clean(ANSI.sub("", text))
+
+
+          def clean(text):
+              """Drop control bytes and characters the terminal font cannot draw."""
+              return "".join(ch for ch in text if 32 <= ord(ch) < 127 or ch in "\n\t" or ch in KEEP)
           COLS = 116
           PAD = 26
           LINE_H = 21
@@ -106,7 +117,7 @@ jobs:
           def run(cmd, timeout=600):
               proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
               text = (proc.stdout or "") + (proc.stderr or "")
-              return ANSI.sub("", text).replace("\r", "").expandtabs(8).rstrip()
+              return clean(ANSI.sub("", text).replace("\r", "")).expandtabs(8).rstrip()
 
 
           def tty(cmd, timeout=120):
@@ -115,7 +126,7 @@ jobs:
               proc = subprocess.run(["script", "-qec", wrapped, "/dev/null"],
                                     capture_output=True, text=True, timeout=timeout)
               text = (proc.stdout or "") + (proc.stderr or "")
-              return ANSI.sub("", text).replace("\r", "").expandtabs(8).rstrip()
+              return clean(ANSI.sub("", text).replace("\r", "")).expandtabs(8).rstrip()
 
 
           def mono(size=15):
@@ -148,8 +159,9 @@ jobs:
               width = int(PAD * 2 + char_w * COLS)
               rows = []
               for cmd, out in blocks:
-                  rows.append(("cmd", "$ " + cmd))
-                  for line in wrap(out, COLS - 4):
+                  for line in wrap(fmt("$ " + cmd), COLS - 2):
+                      rows.append(("cmd", line))
+                  for line in wrap(fmt(out), COLS - 4):
                       rows.append(("out", "  " + line if line else ""))
                   rows.append(("gap", ""))
               height = int(PAD * 2 + 34 + LINE_H * len(rows) + 30)
