@@ -33,10 +33,14 @@ jobs:
       - name: Install Ollama
         run: |
           curl -fsSL https://ollama.com/install.sh | sh
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now ollama
           for i in $(seq 1 60); do
             if curl -sf http://127.0.0.1:11434/api/version >/dev/null; then break; fi
             sleep 2
           done
+          sudo systemctl status ollama --no-pager || true
+          journalctl -u ollama -n 30 --no-pager || true
           curl -s http://127.0.0.1:11434/api/version
 
       - name: Pull the model the service uses
