@@ -180,8 +180,10 @@ jobs:
               with sync_playwright() as pw:
                   browser = pw.chromium.launch(args=["--no-sandbox"])
                   page = browser.new_page(viewport={"width": 1500, "height": 1150})
-                  page.goto(BASE + "/docs", wait_until="networkidle", timeout=90000)
-                  op = page.locator("#operations-records-create_record")
+                  page.goto(BASE + "/docs", wait_until="load", timeout=90000)
+                  page.wait_for_selector(".opblock", timeout=60000)
+                  print("operations on the page:", page.locator(".opblock").count())
+                  op = page.locator(".opblock-post").filter(has_text="/records").first
                   op.locator(".opblock-summary").click()
                   page.wait_for_timeout(800)
                   op.locator("button.try-out__btn").click()
@@ -191,11 +193,14 @@ jobs:
                   op.locator("button.execute").click()
                   page.wait_for_selector(".live-responses-table", timeout=60000)
                   page.wait_for_timeout(1000)
-                  status = op.locator(".live-responses-table .response-col_status").first.inner_text().strip()
+                  status = op.locator(".live-responses-table tbody td.response-col_status").first.inner_text().strip()
                   print("live response status:", status)
-                  op.scroll_into_view_if_needed()
-                  page.wait_for_timeout(400)
-                  page.screenshot(path=str(OUT / "2-docs.png"), full_page=True)
+                  box = op.locator(".live-responses-table").bounding_box()
+                  page.evaluate("window.scrollTo(0, 0)")
+                  page.wait_for_timeout(300)
+                  height = min(int(box["y"] + box["height"] + 30), 2600)
+                  page.screenshot(path=str(OUT / "2-docs.png"), full_page=True,
+                                  clip={"x": 0, "y": 0, "width": 1500, "height": height})
                   browser.close()
                   if not status.startswith("2"):
                       raise SystemExit("POST /records did not return 2xx in /docs, got: " + status)
