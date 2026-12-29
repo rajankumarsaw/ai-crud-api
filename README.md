@@ -58,6 +58,31 @@ systemd ── runs uvicorn app.main:app, restarts on crash, logs to journalctl
 
 Interactive API docs: <http://127.0.0.1:8000/docs>
 
+## Screenshots
+
+All five were captured on a Linux machine where the API runs as the
+`ai-crud-api` systemd unit and Ollama serves the local model.
+
+**1. Ollama has the model, and the model answers**
+
+![ollama list and a real model answer](screenshots/1-ollama.png)
+
+**2. The /docs page, with a real 201 response from POST /records**
+
+![Swagger UI with a successful POST /records](screenshots/2-docs.png)
+
+**3. /ai/ask saves the answer, and /ai/history returns the same row**
+
+![AI ask and history](screenshots/3-ai-ask-history.png)
+
+**4. systemd restarts the service after a SIGKILL, and the saved row is still there**
+
+![systemd restart](screenshots/4-systemd-restart.png)
+
+**5. The service logs in journalctl**
+
+![journalctl logs](screenshots/5-journalctl.png)
+
 ## Project structure
 
 ```
