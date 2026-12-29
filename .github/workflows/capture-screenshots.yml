@@ -273,8 +273,9 @@ jobs:
                   ("systemctl is-enabled ai-crud-api", run("systemctl is-enabled ai-crud-api")),
                   ("systemctl is-active ai-crud-api", run("systemctl is-active ai-crud-api")),
                   ("systemctl show -p MainPID --value ai-crud-api", pid),
-                  (kill, "(killed)"),
+                  (kill, ""),
                   ("sleep 6", ""),
+                  ("ps -p " + pid + " -o pid=,comm=", run("ps -p " + pid + " -o pid=,comm=")),
                   ("systemctl status ai-crud-api --no-pager", status_after),
                   ("curl -s " + BASE + "/health", run("curl -s " + BASE + "/health")),
                   (hist, run(hist)),
@@ -282,7 +283,7 @@ jobs:
 
               # 5 - journal
               render("5-journalctl.png", "The service's own logs in journalctl", [
-                  ("journalctl -u ai-crud-api --no-pager -n 35", run("journalctl -u ai-crud-api --no-pager -n 35")),
+                  ("sudo journalctl -u ai-crud-api --no-pager -n 35", run("sudo journalctl -u ai-crud-api --no-pager -n 35")),
               ])
 
               update_readme()
