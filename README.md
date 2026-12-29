@@ -9,6 +9,8 @@ Three parts, exactly as the project brief asked:
 2. **Local AI endpoint (Ollama + Llama)** — `POST /ai/ask` sends the question to a local Llama model through Ollama, returns the answer, and saves question + answer + timestamp to the database.
 3. **Background service (systemd)** — a `.service` unit that runs the API with `systemctl`, restarts it when it crashes, and logs to `journalctl`.
 
+Built by **Rajan Kumar Saw** for the EWB Python with AI Internship, Batch 4 mini project.
+
 ## Architecture
 
 ```
@@ -164,6 +166,20 @@ Under the hood this is one call to the local Ollama HTTP API:
 `{"model": "llama3.2", "prompt": "<question>", "stream": false}`.
 No API key, no cloud service, no per-request cost.
 
+## Model used, and why
+
+**`llama3.2`** (Meta's Llama 3.2 through Ollama; `llama3.2:1b` works the same way and
+is the one the EWB guide uses for low-memory laptops).
+
+Why this model:
+
+- It runs fully on a normal laptop CPU through Ollama, so there is no GPU, no paid API
+  key and no cost per request.
+- `ollama pull llama3.2` is one command, and the model name is read from `OLLAMA_MODEL`,
+  so a slower machine can switch to `llama3.2:1b` (1.3 GB) or `tinyllama` without
+  touching the code.
+- It is good enough for short question-and-answer use, which is all `/ai/ask` needs.
+
 ## Running as a systemd service
 
 ```bash
@@ -215,6 +231,24 @@ Everything is optional; the defaults work for a local run.
 | `OLLAMA_TIMEOUT_SECONDS` | `120`                      | How long to wait for one model answer          |
 
 Timestamps are stored in UTC.
+
+## One problem I faced, and how I solved it
+
+**The problem:** the point of `/ai/ask` is a real local model, but pulling a 2 GB model
+just to run the tests (or to show the project on a machine without Ollama) is slow and
+often not possible.
+
+**What I did:** I wrote `mock_ollama.py`, a small HTTP server that answers
+`POST /api/generate` exactly like Ollama does. The app cannot tell the difference, so
+the tests exercise the real code path: question -> HTTP call -> answer -> saved row in
+`ai_queries` -> visible in `/ai/history`. `scripts/demo.sh` uses the same mock, so every
+endpoint can be seen working in a few seconds with no model download. With real Ollama
+running, the same code answers with the real model.
+
+**A smaller one:** when Ollama is stopped, a plain client would crash the request with a
+500. `/ai/ask` now catches the connection error and returns **503** with a clear message
+("Ollama is not reachable ..."), and **502** when the model is not pulled, so the API
+keeps running and the message says what to fix.
 
 ## Tests
 
