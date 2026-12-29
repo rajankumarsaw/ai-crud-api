@@ -1,0 +1,317 @@
+name: Capture screenshots
+
+# Installs Ollama, deploys the API as the ai-crud-api systemd unit on a real
+# Ubuntu machine, runs it, and captures the five screenshots shown in the
+# README. Every line in the images is the real output of the command above it.
+#
+# Run it from the Actions tab ("Run workflow") after changing the app.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'requirements.txt'
+      - 'ai-crud-api.service'
+      - '.github/workflows/capture-screenshots.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: screenshots
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ollama
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now ollama || true
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:11434/api/version >/dev/null; then break; fi
+            sleep 2
+          done
+          if ! curl -sf http://127.0.0.1:11434/api/version >/dev/null; then
+            echo "--- ollama.service did not answer, here is what it logged ---"
+            sudo systemctl status ollama --no-pager || true
+            sudo journalctl -u ollama -n 50 --no-pager || true
+            echo "--- falling back to a plain background ollama serve ---"
+            sudo -u ollama nohup /usr/local/bin/ollama serve > /tmp/ollama-serve.log 2>&1 &
+            for i in $(seq 1 30); do
+              if curl -sf http://127.0.0.1:11434/api/version >/dev/null; then break; fi
+              sleep 2
+            done
+            cat /tmp/ollama-serve.log || true
+          fi
+          curl -s http://127.0.0.1:11434/api/version
+
+      - name: Pull the model the service uses
+        run: ollama pull llama3.2
+
+      - name: Deploy the app to /opt/ai-crud-api
+        run: |
+          sudo mkdir -p /opt/ai-crud-api
+          sudo rsync -a --exclude .git --exclude screenshots ./ /opt/ai-crud-api/
+          cd /opt/ai-crud-api
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -r requirements.txt
+          mkdir -p data
+          sudo chown -R "$USER":"$USER" /opt/ai-crud-api
+
+      - name: Install and start the systemd unit
+        run: |
+          sed -e "s/YOUR_USERNAME/$USER/g" ai-crud-api.service | sudo tee /etc/systemd/system/ai-crud-api.service >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now ai-crud-api.service
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -s http://127.0.0.1:8000/health
+
+      - name: Install screenshot tooling
+        run: |
+          python3 -m pip install --quiet --user playwright pillow
+          python3 -m playwright install --with-deps chromium
+
+      - name: Capture the screenshots
+        run: |
+          cat > /tmp/capture_screenshots.py <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          from PIL import Image, ImageDraw, ImageFont
+
+          BASE = "http://127.0.0.1:8000"
+          OUT = Path("screenshots")
+          ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+          COLS = 116
+          PAD = 26
+          LINE_H = 21
+
+
+          def run(cmd, timeout=600):
+              proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+              text = (proc.stdout or "") + (proc.stderr or "")
+              return ANSI.sub("", text).replace("\r", "").expandtabs(8).rstrip()
+
+
+          def tty(cmd, timeout=120):
+              """Run inside a pseudo-terminal so systemctl prints its normal wide layout."""
+              wrapped = "stty cols 118 rows 40; " + cmd
+              proc = subprocess.run(["script", "-qec", wrapped, "/dev/null"],
+                                    capture_output=True, text=True, timeout=timeout)
+              text = (proc.stdout or "") + (proc.stderr or "")
+              return ANSI.sub("", text).replace("\r", "").expandtabs(8).rstrip()
+
+
+          def mono(size=15):
+              for path in ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                           "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"):
+                  if os.path.exists(path):
+                      return ImageFont.truetype(path, size)
+              return ImageFont.load_default()
+
+
+          def wrap(text, cols):
+              lines = []
+              for raw in text.split("\n"):
+                  if not raw:
+                      lines.append("")
+                      continue
+                  while len(raw) > cols:
+                      cut = raw.rfind(" ", 0, cols)
+                      if cut < cols // 2:
+                          cut = cols
+                      lines.append(raw[:cut])
+                      raw = "    " + raw[cut:].lstrip()
+                  lines.append(raw)
+              return lines
+
+
+          def render(name, title, blocks):
+              font = mono(15)
+              char_w = font.getlength("M")
+              width = int(PAD * 2 + char_w * COLS)
+              rows = []
+              for cmd, out in blocks:
+                  rows.append(("cmd", "$ " + cmd))
+                  for line in wrap(out, COLS - 4):
+                      rows.append(("out", "  " + line if line else ""))
+                  rows.append(("gap", ""))
+              height = int(PAD * 2 + 34 + LINE_H * len(rows) + 30)
+              img = Image.new("RGB", (width, height), (13, 17, 23))
+              draw = ImageDraw.Draw(img)
+              draw.rectangle([0, 0, width - 1, height - 1], outline=(48, 54, 61), width=2)
+              draw.rectangle([2, 2, width - 3, 36], fill=(22, 27, 34))
+              draw.text((PAD, 11), title, font=font, fill=(158, 168, 180))
+              y = 48
+              for kind, text in rows:
+                  if kind == "cmd":
+                      draw.text((PAD, y), text, font=font, fill=(126, 231, 135))
+                  elif kind == "out":
+                      draw.text((PAD, y), text, font=font, fill=(201, 209, 217))
+                  y += LINE_H
+              distro = run("lsb_release -ds || cat /etc/os-release | head -1").strip()
+              stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+              draw.text((PAD, height - 26), distro + "  ·  captured " + stamp,
+                        font=mono(13), fill=(110, 118, 129))
+              path = OUT / name
+              img.save(path)
+              print("wrote", path, img.size)
+
+
+          def docs_screenshot():
+              from playwright.sync_api import sync_playwright
+
+              with sync_playwright() as pw:
+                  browser = pw.chromium.launch(args=["--no-sandbox"])
+                  page = browser.new_page(viewport={"width": 1500, "height": 1150})
+                  page.goto(BASE + "/docs", wait_until="networkidle", timeout=90000)
+                  op = page.locator("#operations-records-create_record")
+                  op.locator(".opblock-summary").click()
+                  page.wait_for_timeout(800)
+                  op.locator("button.try-out__btn").click()
+                  page.wait_for_timeout(500)
+                  op.locator("textarea.body-param__text").fill(
+                      '{"title": "Buy milk", "content": "2 litres, toned"}')
+                  op.locator("button.execute").click()
+                  page.wait_for_selector(".live-responses-table", timeout=60000)
+                  page.wait_for_timeout(1000)
+                  status = op.locator(".live-responses-table .response-col_status").first.inner_text().strip()
+                  print("live response status:", status)
+                  op.scroll_into_view_if_needed()
+                  page.wait_for_timeout(400)
+                  page.screenshot(path=str(OUT / "2-docs.png"), full_page=True)
+                  browser.close()
+                  if not status.startswith("2"):
+                      raise SystemExit("POST /records did not return 2xx in /docs, got: " + status)
+
+
+          def update_readme():
+              readme = Path("README.md")
+              text = readme.read_text()
+              if "## Screenshots" in text:
+                  return
+              lines = [
+                  "## Screenshots",
+                  "",
+                  "All five were captured on a Linux machine where the API runs as the",
+                  "`ai-crud-api` systemd unit and Ollama serves the local model.",
+                  "",
+                  "**1. Ollama has the model, and the model answers**",
+                  "",
+                  "![ollama list and a real model answer](screenshots/1-ollama.png)",
+                  "",
+                  "**2. The /docs page, with a real 201 response from POST /records**",
+                  "",
+                  "![Swagger UI with a successful POST /records](screenshots/2-docs.png)",
+                  "",
+                  "**3. /ai/ask saves the answer, and /ai/history returns the same row**",
+                  "",
+                  "![AI ask and history](screenshots/3-ai-ask-history.png)",
+                  "",
+                  "**4. systemd restarts the service after a SIGKILL, and the saved row is still there**",
+                  "",
+                  "![systemd restart](screenshots/4-systemd-restart.png)",
+                  "",
+                  "**5. The service logs in journalctl**",
+                  "",
+                  "![journalctl logs](screenshots/5-journalctl.png)",
+                  "",
+              ]
+              section = "\n".join(lines) + "\n"
+              readme.write_text(text.replace("## Project structure", section + "## Project structure", 1))
+
+
+          def main():
+              OUT.mkdir(exist_ok=True)
+              question = "What is a REST API? Answer in one short sentence."
+
+              # 1 - Ollama and the model
+              render("1-ollama.png", "Ollama has the model, and the model answers", [
+                  ("ollama list", run("ollama list")),
+                  ('ollama run llama3.2 "' + question + '"',
+                   run('ollama run llama3.2 "' + question + '"', timeout=900)),
+              ])
+
+              # 2 - /docs with an executed request
+              docs_screenshot()
+
+              # 3 - /ai/ask and the same row in /ai/history
+              ask = ('curl -s -X POST ' + BASE + '/ai/ask -H "Content-Type: application/json" '
+                     '-d \'{"question": "' + question + '"}\' | python3 -m json.tool')
+              hist = 'curl -s "' + BASE + '/ai/history?limit=5" | python3 -m json.tool'
+              ask_out = run(ask, timeout=900)
+              hist_out = run(hist)
+              render("3-ai-ask-history.png", "/ai/ask saves the answer, /ai/history returns the same row", [
+                  (ask, ask_out),
+                  (hist, hist_out),
+              ])
+
+              # 4 - systemd restarts the service after SIGKILL
+              pid = run("systemctl show -p MainPID --value ai-crud-api").strip()
+              kill = "sudo kill -9 " + pid
+              run(kill)
+              run("sleep 6")
+              status_after = tty("systemctl status ai-crud-api --no-pager")
+              new_pid = run("systemctl show -p MainPID --value ai-crud-api").strip()
+              render("4-systemd-restart.png", "systemd restarts the service after a SIGKILL", [
+                  ("systemctl is-enabled ai-crud-api", run("systemctl is-enabled ai-crud-api")),
+                  ("systemctl is-active ai-crud-api", run("systemctl is-active ai-crud-api")),
+                  ("systemctl show -p MainPID --value ai-crud-api", pid),
+                  (kill, "(killed)"),
+                  ("sleep 6", ""),
+                  ("systemctl status ai-crud-api --no-pager", status_after),
+                  ("curl -s " + BASE + "/health", run("curl -s " + BASE + "/health")),
+                  (hist, run(hist)),
+              ])
+
+              # 5 - journal
+              render("5-journalctl.png", "The service's own logs in journalctl", [
+                  ("journalctl -u ai-crud-api --no-pager -n 35", run("journalctl -u ai-crud-api --no-pager -n 35")),
+              ])
+
+              update_readme()
+              print("old pid:", pid, "new pid:", new_pid)
+              if pid == new_pid:
+                  raise SystemExit("systemd did not restart the service: MainPID unchanged")
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 /tmp/capture_screenshots.py
+
+      - name: Upload screenshots as artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          if-no-files-found: warn
+
+      - name: Commit the screenshots and the README section
+        run: |
+          git config user.name "Rajan Kumar Saw"
+          git config user.email "rk8200655@gmail.com"
+          git add screenshots README.md
+          if git diff --cached --quiet; then
+            echo "nothing new to commit"
+          else
+            git commit -m "Add screenshots from a real systemd + Ollama run"
+            git push
+          fi
